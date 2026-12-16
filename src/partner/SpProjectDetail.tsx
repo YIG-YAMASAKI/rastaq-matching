@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AppStatusBadge, Badge, ConfirmDialog, EmptyState, LevelBadge } from '../components/ui';
-import { RASTAQ_OFFICE } from '../data/geo';
-import { levelDef } from '../data/master';
-import { findApp, fmtDateTime, fmtDeadline, fmtFull, fmtRange, partnerViewStatus, remaining, yen } from '../lib';
+import { AppStatusBadge, Badge, ConfirmDialog, EmptyState } from '../components/ui';
+import { fmtOfficeAddress, officeOf } from '../data/geo';
+import { findApp, fmtDateTime, fmtDeadline, fmtFull, fmtRange, fmtYmd, inRecruitRound, partnerViewStatus, paymentDueOf, remaining, yen } from '../lib';
 import { useCurrentPartner, useStore } from '../store/AppStore';
 import { SpSubHeader } from './SpLayout';
 
@@ -35,11 +34,14 @@ export function SpProjectDetail() {
 
   const view = partnerViewStatus(project, app);
   const r = remaining(project.deadline);
-  const accepting = project.status === '募集中' && !r.passed;
-  const canApply = accepting && (view === '未回答' || view === '辞退');
-  const canDecline = accepting && (view === '未回答' || view === '応募済み');
-  const lv = levelDef(project.difficulty);
-  const rate = project.customRate ?? partner.baseRate;
+  // 再募集中は、再募集で通知先に選ばれた業者だけが応募・辞退できる
+  // 再募集の対象外の業者には再募集中であることを見せず、前回の募集が終わった状態のまま表示する
+  const outOfRound = project.status === '募集中' && !inRecruitRound(project, partner.id);
+  const accepting = project.status === '募集中' && !r.passed && !outOfRound;
+  // 再募集の対象に選ばれた前回「見送り」「辞退」の業者は「未回答」として表示され、応募し直せる
+  const canApply = accepting && (view === '未回答' || view === '辞退' || view === '見送り');
+  const canDecline = accepting && (view === '未回答' || view === '応募済み' || view === '見送り');
+  const office = officeOf(project.meetingMethod);
   const unread = state.messages.filter((m) => m.projectId === project.id && m.partnerId === partner.id && m.sender === 'rastaq' && !m.readByPartner).length;
 
   const openDialog = (d: 'apply' | 'decline') => {
@@ -65,7 +67,6 @@ export function SpProjectDetail() {
         <div className="sp-detail-head">
           <div className="sp-detail-badges">
             <Badge tone="navy">{project.workCategory}</Badge>
-            <LevelBadge level={project.difficulty} withName />
           </div>
           <h2>{project.title}</h2>
           {project.workDetail && <p className="muted">{project.workDetail}</p>}
@@ -76,11 +77,24 @@ export function SpProjectDetail() {
             <span>作業日時</span>
             <strong>{fmtRange(project.startAt, project.endAt)}</strong>
           </div>
+          {project.inspectionDueDate && (
+            <div className="sp-kv big">
+              <span>検査の完了期日</span>
+              <strong>{fmtYmd(project.inspectionDueDate)}</strong>
+            </div>
+          )}
+          {paymentDueOf(project) && (
+            <div className="sp-kv big">
+              <span>支払期日</span>
+              <strong>{fmtYmd(paymentDueOf(project))}</strong>
+            </div>
+          )}
           <div className="sp-kv big">
             <span>回答締め切り</span>
             <strong>
-              {fmtDeadline(project.deadline)}
-              {project.status === '募集中' && !r.invalid && <span className={`remain sm ${r.urgent || r.passed ? 'urgent' : ''}`}>{r.text}</span>}
+              {/* 再募集の対象外の業者には、再募集の締め切りを見せず受付終了とだけ表示する */}
+              {outOfRound ? '受付終了' : fmtDeadline(project.deadline)}
+              {project.status === '募集中' && !outOfRound && !r.invalid && <span className={`remain sm ${r.urgent || r.passed ? 'urgent' : ''}`}>{r.text}</span>}
             </strong>
           </div>
           <div className="sp-kv big">
@@ -101,12 +115,17 @@ export function SpProjectDetail() {
             <span>集合方法</span>
             <strong>{project.meetingMethod}</strong>
           </div>
-          {project.meetingMethod === 'RASTAQ 東京オフィスに集合' && (
+          {office && (
             <div className="sp-kv">
               <span>集合先</span>
               <strong>
-                {RASTAQ_OFFICE.name}
-                <br />〒{RASTAQ_OFFICE.zip} {RASTAQ_OFFICE.address}
+                {office.name}
+                {office.address && (
+                  <>
+                    <br />
+                    {fmtOfficeAddress(office)}
+                  </>
+                )}
               </strong>
             </div>
           )}
@@ -121,24 +140,20 @@ export function SpProjectDetail() {
         </section>
 
         <section className="sp-section">
-          <h3>難易度</h3>
-          <p>
-            <LevelBadge level={project.difficulty} withName />
-            {lv.provisional && <Badge tone="amber">仮の説明</Badge>}
-          </p>
-          <p className="muted small">{lv.description}</p>
-        </section>
-
-        <section className="sp-section">
           <h3>単価</h3>
-          {rate ? (
-            <p>
-              <strong>{yen(rate)}</strong>／人日 {project.customRate !== null ? <Badge tone="amber">本案件の個別単価</Badge> : <span className="muted small">（基本単価）</span>}
-            </p>
+          {/* 個別単価がない案件は金額を出さず「契約書通り」とだけ表示する */}
+          {project.customRate !== null ? (
+            <>
+              <p>
+                <strong>{yen(project.customRate)}</strong>／人日 <Badge tone="amber">本案件の個別単価</Badge>
+              </p>
+              <p className="muted small">※ デモ上の仮の金額です</p>
+            </>
           ) : (
-            <p className="muted">別途ご連絡します</p>
+            <p>
+              <strong>契約書通り</strong>
+            </p>
           )}
-          <p className="muted small">※ デモ上の仮の金額です</p>
         </section>
 
         {project.notes && (
@@ -161,7 +176,7 @@ export function SpProjectDetail() {
           </section>
         )}
 
-        {app && app.status !== '辞退' && app.comment && (
+        {app && view !== '未回答' && app.status !== '辞退' && app.comment && (
           <section className="sp-section">
             <h3>応募時のコメント</h3>
             <p className="pre">{app.comment}</p>
@@ -184,7 +199,7 @@ export function SpProjectDetail() {
           )}
           {canApply && (
             <button className="btn btn-primary btn-lg grow" onClick={() => openDialog('apply')}>
-              {view === '辞退' ? '改めて応募する' : '応募する'}
+              {view === '辞退' || view === '見送り' ? '改めて応募する' : '応募する'}
             </button>
           )}
         </div>
@@ -244,7 +259,17 @@ export function SpProjectDetail() {
   );
 }
 
-function StatusPanel({ view, appliedAt, notifiedAt, accepting }: { view: string; appliedAt?: string; notifiedAt: string | null; accepting: boolean }) {
+function StatusPanel({
+  view,
+  appliedAt,
+  notifiedAt,
+  accepting,
+}: {
+  view: string;
+  appliedAt?: string;
+  notifiedAt: string | null;
+  accepting: boolean;
+}) {
   const steps = ['通知', '応募', '選定', '結果'];
   const stepIndex = view === '未回答' ? 1 : view === '応募済み' ? 2 : ['決定', '見送り', '施工中', '完了'].includes(view) ? 3 : 0;
 
@@ -282,7 +307,7 @@ function StatusPanel({ view, appliedAt, notifiedAt, accepting }: { view: string;
       )}
       <div className="sp-status-meta">
         {appliedAt && view !== '未回答' && <span>応募日時 {fmtDateTime(appliedAt)}</span>}
-        {notifiedAt && <span>結果通知 {fmtDateTime(notifiedAt)}</span>}
+        {notifiedAt && view !== '未回答' && <span>結果通知 {fmtDateTime(notifiedAt)}</span>}
       </div>
     </div>
   );

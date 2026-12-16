@@ -47,7 +47,7 @@ export const CATEGORY_WORK_TYPES: Record<WorkCategory, string[]> = {
   その他: [],
 };
 
-export const MEETING_METHODS: MeetingMethod[] = ['現場直行', 'RASTAQ 東京オフィスに集合'];
+export const MEETING_METHODS: MeetingMethod[] = ['現場直行', 'RASTAQ 東京オフィスに集合', 'RASTAQ 福岡本社に集合'];
 
 export interface LevelDef {
   level: Level;

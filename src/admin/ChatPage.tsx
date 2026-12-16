@@ -53,7 +53,8 @@ export function ChatPage() {
   return (
     <>
       <PageHeader title="チャット" sub="案件ごとに協力業者と個別にやり取りできます" />
-      <div className="chat-layout card no-pad">
+      {/* スマホ幅では一覧と会話を別画面に分ける（has-thread のとき会話を全画面表示）。PC幅では従来どおり左右2列 */}
+      <div className={`chat-layout card no-pad ${project && partner ? 'has-thread' : ''}`}>
         <aside className="thread-list">
           <div className="thread-tools">
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="業者名・案件名で検索" />
@@ -85,7 +86,10 @@ export function ChatPage() {
           {project && partner ? (
             <>
               <div className="thread-head">
-                <div>
+                <Link to="/admin/chats" className="thread-back" aria-label="チャット一覧に戻る">
+                  ‹
+                </Link>
+                <div className="thread-head-main">
                   <div className="thread-head-name">{partner.companyName}</div>
                   <div className="muted small">
                     <Link to={`/admin/projects/${project.id}`}>{project.title}</Link> <ProjectStatusBadge status={project.status} />{' '}

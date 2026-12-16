@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { DemoNote, Field, GeoStatus, InfoRow, LevelBadge } from '../components/ui';
-import { DEMO_COORDS, RASTAQ_OFFICE, REGIONS, prefectureOf } from '../data/geo';
+import { DEMO_COORDS, REGIONS, prefectureOf } from '../data/geo';
 import { CATEGORY_WORK_TYPES, DEFAULT_BASE_RATE, LEVELS, MEETING_METHODS, WORK_CATEGORIES, levelDef } from '../data/master';
-import { distanceTarget, fmtDeadline, fmtFull, fromLocalInput, toLocalInput, yen } from '../lib';
+import { DateInput, DateTimeInput } from '../components/DateInput';
+import { autoPaymentDue, distanceTarget, fmtDeadline, fmtFull, fmtYmd, isYmd, paymentDueOf, toLocalInput, yen } from '../lib';
 import { useStore, type ProjectInput } from '../store/AppStore';
 import type { Level } from '../types';
 import { PageHeader } from './AdminLayout';
@@ -15,7 +16,7 @@ const plusDays = (d: number, h: number) => {
   return x.toISOString();
 };
 
-const empty = (): ProjectInput => ({
+const empty = (): ProjectInput => withPaymentDue({
   title: '',
   prefecture: '',
   address: '',
@@ -25,6 +26,7 @@ const empty = (): ProjectInput => ({
   requiredCount: 2,
   startAt: plusDays(14, 8),
   endAt: plusDays(14, 17),
+  inspectionDueDate: '',
   meetingMethod: '現場直行',
   meetingPlace: '',
   deadline: plusDays(7, 18),
@@ -32,6 +34,9 @@ const empty = (): ProjectInput => ({
   attachments: [],
   customRate: null,
 });
+
+/** 支払期日が未設定なら自動計算の値を入れる */
+const withPaymentDue = (f: ProjectInput): ProjectInput => ({ ...f, paymentDueDate: paymentDueOf(f) });
 
 type Errors = Partial<Record<keyof ProjectInput, string>>;
 
@@ -45,6 +50,13 @@ const validate = (f: ProjectInput): Errors => {
   if (!f.startAt) e.startAt = '作業開始日時を入力してください';
   if (!f.endAt) e.endAt = '作業終了日時を入力してください';
   else if (f.startAt && f.endAt <= f.startAt) e.endAt = '終了日時は開始日時より後にしてください';
+  if (f.inspectionDueDate) {
+    if (!isYmd(f.inspectionDueDate)) e.inspectionDueDate = '検査の完了期日を正しい日付で入力してください';
+    else if (f.endAt && f.inspectionDueDate < toLocalInput(f.endAt).slice(0, 10))
+      e.inspectionDueDate = '検査の完了期日は作業終了日以降にしてください';
+  }
+  if (!f.paymentDueDate) e.paymentDueDate = '支払期日を入力してください';
+  else if (!isYmd(f.paymentDueDate)) e.paymentDueDate = '支払期日を正しい日付で入力してください';
   if (!f.meetingPlace.trim()) e.meetingPlace = '集合場所・時刻を入力してください';
   if (!f.deadline) e.deadline = '回答締め切り日時を入力してください';
   else if (f.startAt && f.deadline >= f.startAt) e.deadline = '回答締め切りは作業開始より前にしてください';
@@ -69,8 +81,8 @@ function ProjectFormBody() {
 
   const [form, setForm] = useState<ProjectInput>(() => {
     if (!editing) return empty();
-    const { id: _i, status: _s, notifiedPartnerIds: _n, createdAt: _c, recruitStartedAt: _r, updatedAt: _u, ...rest } = editing;
-    return rest;
+    const { id: _i, status: _s, notifiedPartnerIds: _n, createdAt: _c, recruitStartedAt: _r, directRequestedAt: _d, reRecruitCount: _rc, reRecruitedAt: _ra, recruitTargetIds: _rt, autoStatusPaused: _ap, updatedAt: _u, ...rest } = editing;
+    return withPaymentDue(rest);
   });
   const [errors, setErrors] = useState<Errors>({});
   const [step, setStep] = useState<'input' | 'confirm'>('input');
@@ -78,7 +90,15 @@ function ProjectFormBody() {
   if (id && !editing) return <div className="card">案件が見つかりません。</div>;
 
   const set = <K extends keyof ProjectInput>(k: K, v: ProjectInput[K]) => {
-    setForm((f) => ({ ...f, [k]: v }));
+    setForm((f) => {
+      const next = { ...f, [k]: v };
+      // 締めの基準日（作業終了日・検査の完了期日）が変わったら支払期日を計算し直す。
+      // ただし手で変更した支払期日（自動計算の値と違う）はそのまま残す
+      if ((k === 'endAt' || k === 'inspectionDueDate') && (!f.paymentDueDate || f.paymentDueDate === autoPaymentDue(f))) {
+        next.paymentDueDate = autoPaymentDue(next);
+      }
+      return next;
+    });
     if (errors[k]) setErrors((e) => ({ ...e, [k]: undefined }));
   };
 
@@ -93,10 +113,13 @@ function ProjectFormBody() {
     window.scrollTo({ top: 0 });
   };
 
-  const save = (recruit: boolean) => {
+  /** next：保存後に開くダイアログ（募集開始／直接依頼済み登録）。無ければ保存のみ */
+  const save = (next?: 'recruit' | 'direct') => {
     const pid = actions.saveProject(form, editing?.id);
-    if (!recruit) actions.toast(editing ? '案件を更新しました' : '案件を下書き保存しました');
-    navigate(`/admin/projects/${pid}`, { state: recruit ? { openRecruit: true } : undefined });
+    if (!next) actions.toast(editing ? '案件を更新しました' : '案件を下書き保存しました');
+    navigate(`/admin/projects/${pid}`, {
+      state: next === 'recruit' ? { openRecruit: true } : next === 'direct' ? { openDirect: true } : undefined,
+    });
   };
 
   const canRecruit = !editing || editing.status === '下書き';
@@ -108,11 +131,11 @@ function ProjectFormBody() {
   if (step === 'confirm') {
     return (
       <>
-        <PageHeader title={`${title}（入力内容の確認）`} sub="内容を確認のうえ、保存または募集開始してください" />
+        <PageHeader title={`${title}（入力内容の確認）`} sub="内容を確認のうえ、保存・募集開始・直接依頼済み登録のいずれかを選んでください" />
         <div className="steps">
           <span className="done">1. 入力</span>
           <span className="active">2. 確認</span>
-          <span>3. 保存・募集開始</span>
+          <span>3. 保存・募集開始／直接依頼済み登録</span>
         </div>
         <div className="card">
           <dl className="info-grid">
@@ -129,6 +152,11 @@ function ProjectFormBody() {
             <InfoRow label="必要人数">{form.requiredCount}名</InfoRow>
             <InfoRow label="作業日時">
               {fmtFull(form.startAt)} 〜 {fmtFull(form.endAt)}
+            </InfoRow>
+            <InfoRow label="検査の完了期日">{form.inspectionDueDate ? fmtYmd(form.inspectionDueDate) : <span className="muted">なし</span>}</InfoRow>
+            <InfoRow label="支払期日">
+              {fmtYmd(paymentDueOf(form))}
+              {form.paymentDueDate === autoPaymentDue(form) && <span className="muted small">（月末締め・翌月末払い）</span>}
             </InfoRow>
             <InfoRow label="集合方法">
               {form.meetingMethod}
@@ -147,7 +175,7 @@ function ProjectFormBody() {
                   個別単価 {yen(form.customRate)}／人日 <span className="badge badge-amber">仮設定</span>
                 </>
               ) : (
-                '各協力業者の基本単価を適用'
+                '各協力業者の契約書単価を適用'
               )}
             </InfoRow>
             <InfoRow label="特記事項">{form.notes && <span className="pre">{form.notes}</span>}</InfoRow>
@@ -159,13 +187,18 @@ function ProjectFormBody() {
             ← 入力内容を修正する
           </button>
           <div className="spacer" />
-          <button className="btn btn-outline" onClick={() => save(false)}>
+          <button className="btn btn-outline" onClick={() => save()}>
             {editing ? '変更を保存' : '下書き保存'}
           </button>
           {canRecruit && (
-            <button className="btn btn-primary btn-lg" onClick={() => save(true)}>
-              保存して募集開始へ →
-            </button>
+            <>
+              <button className="btn btn-outline btn-lg" onClick={() => save('direct')}>
+                保存して直接依頼済み登録へ →
+              </button>
+              <button className="btn btn-primary btn-lg" onClick={() => save('recruit')}>
+                保存して募集開始へ →
+              </button>
+            </>
           )}
         </div>
       </>
@@ -185,7 +218,7 @@ function ProjectFormBody() {
       <div className="steps">
         <span className="active">1. 入力</span>
         <span>2. 確認</span>
-        <span>3. 保存・募集開始</span>
+        <span>3. 保存・募集開始／直接依頼済み登録</span>
       </div>
 
       <div className="card form-card">
@@ -214,7 +247,7 @@ function ProjectFormBody() {
               list="demo-addresses"
             />
             <datalist id="demo-addresses">
-              {DEMO_COORDS.filter((d) => d.note !== 'RASTAQ 東京オフィス').map((d) => (
+              {DEMO_COORDS.filter((d) => !d.note.startsWith('RASTAQ ')).map((d) => (
                 <option key={d.address} value={d.address} />
               ))}
             </datalist>
@@ -271,10 +304,35 @@ function ProjectFormBody() {
             </div>
           </Field>
           <Field label="作業開始日時" required error={errors.startAt}>
-            <input type="datetime-local" value={toLocalInput(form.startAt)} onChange={(e) => set('startAt', fromLocalInput(e.target.value))} />
+            <DateTimeInput value={form.startAt} onChange={(v) => set('startAt', v)} />
           </Field>
           <Field label="作業終了日時" required error={errors.endAt}>
-            <input type="datetime-local" value={toLocalInput(form.endAt)} onChange={(e) => set('endAt', fromLocalInput(e.target.value))} />
+            <DateTimeInput value={form.endAt} onChange={(v) => set('endAt', v)} />
+          </Field>
+        </div>
+        <div className="form-row">
+          <Field label="検査の完了期日" error={errors.inspectionDueDate} hint="作業の出来を確認・検査する案件のみ入力してください（任意）">
+            <DateInput value={form.inspectionDueDate ?? ''} onChange={(v) => set('inspectionDueDate', v)} />
+          </Field>
+          <Field
+            label="支払期日"
+            required
+            error={errors.paymentDueDate}
+            hint={
+              <>
+                月末締め・翌月末払いで自動入力します（締めの基準：{form.inspectionDueDate ? '検査の完了期日' : '作業終了日'}）
+                {autoPaymentDue(form) && form.paymentDueDate !== autoPaymentDue(form) && (
+                  <>
+                    {' '}
+                    <button type="button" className="link-btn" onClick={() => set('paymentDueDate', autoPaymentDue(form))}>
+                      自動計算の日付（{fmtYmd(autoPaymentDue(form))}）に戻す
+                    </button>
+                  </>
+                )}
+              </>
+            }
+          >
+            <DateInput value={form.paymentDueDate ?? ''} onChange={(v) => set('paymentDueDate', v)} />
           </Field>
         </div>
 
@@ -290,7 +348,9 @@ function ProjectFormBody() {
           </div>
           {target.kind === 'office' && (
             <div className="office-box">
-              <strong>{RASTAQ_OFFICE.name}</strong>〒{RASTAQ_OFFICE.zip} {RASTAQ_OFFICE.address}
+              <strong>{target.label}</strong>
+              {target.address}
+              {!target.point && <div className="geo-status ng">⚠ 住所・座標が未登録のため、協力業者までの距離は「距離不明」と表示されます</div>}
             </div>
           )}
         </Field>
@@ -308,9 +368,9 @@ function ProjectFormBody() {
         <h2 className="section-title">募集・単価</h2>
         <div className="form-row">
           <Field label="回答締め切り日時" required error={errors.deadline} hint="締め切りまでに集まった応募者の中からRASTAQが選定します">
-            <input type="datetime-local" value={toLocalInput(form.deadline)} onChange={(e) => set('deadline', fromLocalInput(e.target.value))} />
+            <DateTimeInput value={form.deadline} onChange={(v) => set('deadline', v)} />
           </Field>
-          <Field label="個別単価" error={errors.customRate} hint={`未設定の場合、各業者の基本単価（例：${yen(DEFAULT_BASE_RATE)}／人日）を適用します`}>
+          <Field label="個別単価" error={errors.customRate} hint={`未設定の場合、各業者の契約書単価（例：${yen(DEFAULT_BASE_RATE)}／人日）を適用します`}>
             <label className="inline-check">
               <input type="checkbox" checked={form.customRate !== null} onChange={(e) => set('customRate', e.target.checked ? DEFAULT_BASE_RATE : null)} />
               イレギュラーのため個別単価を設定する
@@ -324,7 +384,7 @@ function ProjectFormBody() {
             )}
           </Field>
         </div>
-        <DemoNote>単価はデモ上の仮設定です。単価体系（基本単価・割増条件など）は今後確定予定です。</DemoNote>
+        <DemoNote>単価はデモ上の仮設定です。単価体系（契約書単価・割増条件など）は今後確定予定です。</DemoNote>
 
         <h2 className="section-title">その他</h2>
         <Field label="特記事項">

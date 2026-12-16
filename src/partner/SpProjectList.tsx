@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AppStatusBadge, EmptyState, LevelBadge } from '../components/ui';
-import { findApp, fmtDeadline, fmtRange, partnerViewStatus, remaining } from '../lib';
+import { findApp, fmtDeadline, fmtRange, inRecruitRound, partnerViewStatus, remaining } from '../lib';
 import { useCurrentPartner, useStore } from '../store/AppStore';
 import type { PartnerViewStatus, Project } from '../types';
 import { useVisibleProjects } from './SpLayout';
@@ -26,8 +26,8 @@ export function SpProjectList() {
       const app = findApp(state, p.id, partner.id);
       return { p, app, view: partnerViewStatus(p, app) };
     })
-    // 新着は募集中のもののみ
-    .filter((x) => !(x.view === '未回答' && x.p.status !== '募集中'))
+    // 新着は募集中のもののみ（再募集中は、再募集の対象に選ばれた業者だけ）
+    .filter((x) => !(x.view === '未回答' && (x.p.status !== '募集中' || !inRecruitRound(x.p, partner.id))))
     .sort((a, b) => a.p.startAt.localeCompare(b.p.startAt));
 
   const count = (t: Tab) => items.filter((x) => !TAB_MATCH[t] || TAB_MATCH[t]!.includes(x.view)).length;
@@ -65,7 +65,7 @@ export function SpProjectList() {
       ) : (
         <div className="sp-cards">
           {list.map(({ p, app, view }) => (
-            <ProjectCard key={p.id} p={p} view={view} unseen={!!app && !app.partnerSeenResult} />
+            <ProjectCard key={p.id} p={p} view={view} unseen={!!app && !app.partnerSeenResult} inRound={inRecruitRound(p, partner.id)} />
           ))}
         </div>
       )}
@@ -73,9 +73,9 @@ export function SpProjectList() {
   );
 }
 
-function ProjectCard({ p, view, unseen }: { p: Project; view: PartnerViewStatus; unseen: boolean }) {
+function ProjectCard({ p, view, unseen, inRound }: { p: Project; view: PartnerViewStatus; unseen: boolean; inRound: boolean }) {
   const r = remaining(p.deadline);
-  const open = p.status === '募集中' && !r.passed;
+  const open = p.status === '募集中' && !r.passed && inRound;
   return (
     <Link to={`/sp/projects/${p.id}`} className={`sp-card status-${view}`}>
       <div className="sp-card-top">
@@ -103,7 +103,7 @@ function ProjectCard({ p, view, unseen }: { p: Project; view: PartnerViewStatus;
         <div>
           <dt>⏰ 締切</dt>
           <dd>
-            {fmtDeadline(p.deadline)}
+            {p.status === '募集中' && !inRound ? '受付終了' : fmtDeadline(p.deadline)}
             {open && !r.invalid && <span className={`remain sm ${r.urgent ? 'urgent' : ''}`}>{r.text}</span>}
           </dd>
         </div>

@@ -15,10 +15,11 @@ import {
   ProjectStatusBadge,
 } from '../components/ui';
 import { levelDef } from '../data/master';
-import { applicantRate, appsOf, byDistance, distanceTarget, fmtAreas, fmtDateTime, fmtDeadline, fmtFull, fmtRange, matchPartner, remaining, yen } from '../lib';
+import { applicantRate, appsOf, autoPaymentDue, paymentDueOf, byDistance, distanceTarget, fmtAreas, fmtDateTime, fmtDeadline, fmtFull, fmtRange, fmtYmd, matchPartner, remaining, timeOf, yen } from '../lib';
 import { useStore } from '../store/AppStore';
 import type { Application, Partner, ProjectStatus } from '../types';
 import { PageHeader } from './AdminLayout';
+import { DirectRequestDialog } from './DirectRequestDialog';
 import { RecruitDialog } from './RecruitDialog';
 
 type Tab = 'applicants' | 'info' | 'targets' | 'history';
@@ -35,13 +36,17 @@ export function ProjectDetail() {
   const [sort, setSort] = useState<SortKey>('distance');
   const [selected, setSelected] = useState<string[]>([]);
   const [recruitOpen, setRecruitOpen] = useState(false);
-  const [confirm, setConfirm] = useState<null | 'close' | 'startSelect' | 'select' | 'cancel' | 'start' | 'complete'>(null);
+  const [directOpen, setDirectOpen] = useState(false);
+  const [reRecruitOpen, setReRecruitOpen] = useState(false);
+  const [confirm, setConfirm] = useState<null | 'close' | 'startSelect' | 'select' | 'cancel' | 'start' | 'complete' | 'revert'>(null);
   const [changeTarget, setChangeTarget] = useState<{ app: Application; to: '決定' | '見送り' } | null>(null);
 
-  // 登録画面から「保存して募集開始」で遷移してきた場合
+  // 登録画面から「保存して募集開始」「保存して直接依頼済み登録」で遷移してきた場合
   useEffect(() => {
-    if ((location.state as { openRecruit?: boolean } | null)?.openRecruit) {
-      setRecruitOpen(true);
+    const st = location.state as { openRecruit?: boolean; openDirect?: boolean } | null;
+    if (st?.openRecruit || st?.openDirect) {
+      if (st.openRecruit) setRecruitOpen(true);
+      else setDirectOpen(true);
       navigate(location.pathname, { replace: true, state: null });
     }
   }, [location, navigate]);
@@ -66,9 +71,13 @@ export function ProjectDetail() {
     );
   }
 
+  // 今回の募集で確認が必要な「応募済み」を上に、前回までに結果が出た「決定」「見送り」を下に並べる
+  const STATUS_ORDER: Record<string, number> = { 応募済み: 0, 決定: 1, 見送り: 2 };
   const active = rows
     .filter((r) => r.a.status !== '辞退')
     .sort((x, y) => {
+      const byStatus = (STATUS_ORDER[x.a.status] ?? 9) - (STATUS_ORDER[y.a.status] ?? 9);
+      if (byStatus !== 0) return byStatus;
       if (sort === 'distance') return byDistance(x.m, y.m) || x.a.appliedAt.localeCompare(y.a.appliedAt);
       if (sort === 'skill') return y.partner.skillLevel - x.partner.skillLevel;
       return x.a.appliedAt.localeCompare(y.a.appliedAt);
@@ -78,11 +87,20 @@ export function ProjectDetail() {
 
   const selecting = project.status === '選定中';
   const resultFixed = project.status === '手配完了' || project.status === '施工中';
-  const selectedHeadcount = active.filter((r) => selected.includes(r.partner.id)).reduce((s, r) => s + r.a.availableCount, 0);
+  // 選定の対象＝「応募済み」の業者だけ（再募集前に決定・見送りになった業者は対象外）
+  const pending = active.filter((r) => r.a.status === '応募済み');
+  const selectedHeadcount = pending.filter((r) => selected.includes(r.partner.id)).reduce((s, r) => s + r.a.availableCount, 0);
   const decidedHeadcount = active.filter((r) => r.a.status === '決定').reduce((s, r) => s + r.a.availableCount, 0);
+  const shortage = decidedHeadcount < project.requiredCount;
+  // 再募集：応募締め切り・選定中、または決定人数が必要人数に満たない手配完了。
+  // ただし前回の募集の選定（応募済みの業者を決定・見送りにする）を済ませてからでないと再募集できない
+  const reRecruitStage = project.status === '応募締め切り' || project.status === '選定中' || (project.status === '手配完了' && shortage);
+  const canReRecruit = reRecruitStage && pending.length === 0;
   const lv = levelDef(project.difficulty);
   const target = distanceTarget(project);
   const r = remaining(project.deadline);
+  const startTime = timeOf(project.startAt);
+  const startPassed = startTime !== null && startTime <= Date.now();
 
   const toggle = (pid: string) => setSelected((s) => (s.includes(pid) ? s.filter((x) => x !== pid) : [...s, pid]));
   const unreadOf = (pid: string) =>
@@ -103,13 +121,33 @@ export function ProjectDetail() {
         </Link>
       )}
       {project.status === '下書き' && (
-        <button className="btn btn-primary" onClick={() => setRecruitOpen(true)}>
-          募集を開始する
-        </button>
+        <>
+          <button className="btn btn-outline" onClick={() => setDirectOpen(true)}>
+            直接依頼済み登録
+          </button>
+          <button className="btn btn-primary" onClick={() => setRecruitOpen(true)}>
+            募集を開始する
+          </button>
+        </>
       )}
       {project.status === '募集中' && (
         <button className="btn btn-primary" onClick={() => setConfirm('close')}>
-          応募を締め切る
+          応募を締め切って選定を開始
+        </button>
+      )}
+      {project.status === '手配完了' && (
+        <button className="btn btn-outline" onClick={() => setDirectOpen(true)}>
+          直接依頼済み登録
+        </button>
+      )}
+      {reRecruitStage && (
+        <button
+          className="btn btn-outline"
+          disabled={!canReRecruit}
+          title={canReRecruit ? undefined : `選定待ちの応募者が${pending.length}社います。先に選定結果を確定してから再募集してください`}
+          onClick={() => setReRecruitOpen(true)}
+        >
+          再募集する
         </button>
       )}
       {project.status === '応募締め切り' && (
@@ -120,6 +158,11 @@ export function ProjectDetail() {
       {project.status === '手配完了' && (
         <button className="btn btn-primary" onClick={() => setConfirm('start')}>
           施工開始にする
+        </button>
+      )}
+      {(project.status === '施工中' || project.status === '完了') && (
+        <button className="btn btn-outline" onClick={() => setConfirm('revert')}>
+          {project.status === '施工中' ? '手配完了に戻す' : '施工中に戻す'}
         </button>
       )}
       {project.status === '施工中' && (
@@ -141,13 +184,44 @@ export function ProjectDetail() {
     募集中: {
       tone: r.passed ? 'warning' : 'info',
       text: r.passed
-        ? '回答締め切りを過ぎています。「応募を締め切る」を押して選定に進んでください。'
+        ? '回答締め切りを過ぎています。「応募を締め切って選定を開始」を押して選定に進んでください。'
         : `応募受付中です${r.invalid ? '' : `（${r.text}）`}。締め切り後に、集まった応募者の中から選定します。先着順での自動決定は行いません。`,
     },
-    応募締め切り: { tone: 'warning', text: '応募を締め切りました。「選定を開始する」を押し、応募者を比較して決定する業者を選んでください。' },
-    選定中: { tone: 'warning', text: '選定中です。決定する業者にチェックを入れ、「選定結果を確定して通知」を押してください。チェックしなかった業者は「見送り」になります。' },
-    手配完了: { tone: 'success', text: '選定結果を通知済みです。必要に応じて個別に結果を変更できます（変更時も通知されます）。' },
-    施工中: { tone: 'success', text: '施工中です。' },
+    応募締め切り: {
+      tone: 'warning',
+      text:
+        pending.length > 0
+          ? '応募を締め切りました。「選定を開始する」を押し、応募者を比較して決定する業者を選んでください。応募が足りない場合も、先に選定結果を確定してから「再募集する」で締め切りを設定し直してください。'
+          : '応募を締め切りました。選定待ちの応募者がいないため、「再募集する」で締め切りを設定し直して募集できます。',
+    },
+    選定中: {
+      tone: 'warning',
+      text:
+        pending.length > 0
+          ? '選定中です。決定する業者にチェックを入れ、「選定結果を確定して通知」を押してください。チェックしなかった業者は「見送り」になります。応募が足りない場合は、選定結果を確定したあとに「再募集する」で締め切りを設定し直せます。'
+          : '選定待ちの応募者はいません。必要人数に足りない場合は「再募集する」で締め切りを設定し直して募集できます。',
+    },
+    手配完了: shortage
+      ? startPassed
+        ? {
+            tone: 'danger',
+            text: `決定人数が必要人数に${project.requiredCount - decidedHeadcount}名足りないまま、作業開始日時を過ぎています。人数が足りないため、自動では「施工中」にしていません。実際に作業を始めている場合は「施工開始にする」を押してください。`,
+          }
+        : {
+            tone: 'warning',
+            text: `手配完了ですが、決定人数が必要人数に${project.requiredCount - decidedHeadcount}名足りていません。「再募集する」で締め切りを設定し直して募集するか、「直接依頼済み登録」で依頼済みの業者を登録してください。人数が足りないままでは、作業開始日時になっても自動で「施工中」になりません。`,
+          }
+      : {
+          tone: 'success',
+          text: project.autoStatusPaused
+            ? '選定結果を通知済みです。必要に応じて個別に結果を変更できます（変更時も通知されます）。'
+            : `選定結果を通知済みです。作業開始日時（${fmtFull(project.startAt)}）になると、自動で「施工中」になります。必要に応じて個別に結果を変更できます（変更時も通知されます）。`,
+        },
+    施工中: {
+      tone: 'success',
+      text: project.autoStatusPaused ? '施工中です。' : `施工中です。作業終了日時（${fmtFull(project.endAt)}）になると、自動で「完了」になります。`,
+    },
+    完了: { tone: 'success', text: 'この案件は完了しました。誤って完了になった場合は「施工中に戻す」で戻せます。' },
     中止: { tone: 'danger', text: 'この案件は中止されました。' },
   };
   const g = guide[project.status];
@@ -174,6 +248,14 @@ export function ProjectDetail() {
       />
 
       {g && <div className={`notice notice-${g.tone}`}>{g.text}</div>}
+      {project.autoStatusPaused && (project.status === '手配完了' || project.status === '施工中') && (
+        <div className="notice notice-warning">
+          ステータスを手動で戻したため、この案件の自動のステータス更新（作業開始日時で施工中、作業終了日時で完了）を止めています。{' '}
+          <button className="btn btn-sm btn-outline" onClick={() => actions.resumeAutoStatus(project.id)}>
+            自動更新を再開する
+          </button>
+        </div>
+      )}
 
       <div className="kpis">
         <div className="kpi">
@@ -262,14 +344,19 @@ export function ProjectDetail() {
                     const checked = selected.includes(partner.id);
                     const unread = unreadOf(partner.id);
                     const rate = <RateCell rate={applicantRate(project, partner)} />;
+                    const selectable = selecting && a.status === '応募済み'; // 決定・見送り済み（再募集前の結果）は選定し直さない
                     return (
-                      <tr key={a.id} className={checked ? 'row-selected' : ''} onClick={selecting ? () => toggle(partner.id) : undefined}>
+                      <tr key={a.id} className={checked ? 'row-selected' : ''} onClick={selectable ? () => toggle(partner.id) : undefined}>
                         {selecting && (
                           <td className="col-check">
-                            <input type="checkbox" checked={checked} onChange={() => toggle(partner.id)} onClick={(e) => e.stopPropagation()} />
+                            {selectable ? (
+                              <input type="checkbox" checked={checked} onChange={() => toggle(partner.id)} onClick={(e) => e.stopPropagation()} />
+                            ) : (
+                              <span className="muted small">確定済</span>
+                            )}
                           </td>
                         )}
-                        <td>
+                        <td className="m-name">
                           <Link to={`/admin/partners/${partner.id}`} className="cell-link" onClick={(e) => e.stopPropagation()}>
                             {partner.companyName}
                           </Link>
@@ -277,7 +364,7 @@ export function ProjectDetail() {
                           <div className="rate-inline">単価 {rate}</div>
                           <MatchChips m={m} />
                         </td>
-                        <td>
+                        <td className="m-areas">
                           <div className="small">{fmtAreas(partner.areas)}</div>
                           <div className="tags">
                             {partner.workTypes.map((w) => (
@@ -287,25 +374,25 @@ export function ProjectDetail() {
                             ))}
                           </div>
                         </td>
-                        <td>
+                        <td className="m-skill">
                           <div className="skill">
                             <LevelBadge level={partner.skillLevel} /> <LevelMeter level={partner.skillLevel} />
                             <span className="muted small">経験{partner.experienceYears}年</span>
                           </div>
                           <div className="cell-sub">{partner.qualifications.join('、')}</div>
                         </td>
-                        <td className="num">
+                        <td className="num m-inline" data-label="距離">
                           <DistanceLabel m={m} />
                         </td>
                         <td className="num nowrap col-rate">{rate}</td>
-                        <td className="nowrap">{fmtDateTime(a.appliedAt)}</td>
-                        <td className="num">{a.availableCount}名</td>
-                        <td className="comment">{a.comment || <span className="muted">—</span>}</td>
-                        <td>
+                        <td className="nowrap m-inline" data-label="応募">{fmtDateTime(a.appliedAt)}</td>
+                        <td className="num m-inline" data-label="派遣可能">{a.availableCount}名</td>
+                        <td className="comment" data-label="コメント">{a.comment || <span className="muted">—</span>}</td>
+                        <td className="m-status">
                           <AppStatusBadge status={a.status} />
                           {a.resultNotifiedAt && <div className="cell-sub notified">✉ 通知済 {fmtDateTime(a.resultNotifiedAt)}</div>}
                         </td>
-                        <td className="nowrap" onClick={(e) => e.stopPropagation()}>
+                        <td className="nowrap m-actions" onClick={(e) => e.stopPropagation()}>
                           <Link to={`/admin/chats/${project.id}/${partner.id}`} className="btn btn-ghost btn-sm">
                             チャット{unread > 0 && <span className="dot-count">{unread}</span>}
                           </Link>
@@ -347,12 +434,14 @@ export function ProjectDetail() {
             <div className="select-bar">
               <div>
                 <div className="select-count">
+                  {decidedHeadcount > 0 && <>決定済み {decidedHeadcount}名 ＋ </>}
                   決定予定：<strong>{selected.length}社</strong>（派遣可能 計{selectedHeadcount}名） ／ 必要人数 {project.requiredCount}名
                 </div>
-                {selected.length > 0 && selectedHeadcount < project.requiredCount && <div className="text-warning small">必要人数に足りていません</div>}
-                {selectedHeadcount > project.requiredCount && <div className="text-warning small">必要人数を超えています（調整はチャットで確認してください）</div>}
+                {selected.length === 0 && pending.length > 0 && <div className="text-warning small">全員を見送りにして確定します（その後、再募集できます）</div>}
+                {selected.length > 0 && decidedHeadcount + selectedHeadcount < project.requiredCount && <div className="text-warning small">必要人数に足りていません</div>}
+                {decidedHeadcount + selectedHeadcount > project.requiredCount && <div className="text-warning small">必要人数を超えています（調整はチャットで確認してください）</div>}
               </div>
-              <button className="btn btn-success btn-lg" disabled={selected.length === 0} onClick={() => setConfirm('select')}>
+              <button className="btn btn-success btn-lg" disabled={pending.length === 0} onClick={() => setConfirm('select')}>
                 選定結果を確定して通知
               </button>
             </div>
@@ -382,6 +471,11 @@ export function ProjectDetail() {
             <InfoRow label="作業日時">
               {fmtFull(project.startAt)} 〜 {fmtFull(project.endAt)}
             </InfoRow>
+            <InfoRow label="検査の完了期日">{project.inspectionDueDate ? fmtYmd(project.inspectionDueDate) : <span className="muted">なし</span>}</InfoRow>
+            <InfoRow label="支払期日">
+              {fmtYmd(paymentDueOf(project))}
+              {paymentDueOf(project) === autoPaymentDue(project) && <span className="muted small">（月末締め・翌月末払い）</span>}
+            </InfoRow>
             <InfoRow label="集合方法">
               {project.meetingMethod}
               {target.kind === 'office' && <div className="muted">{target.address}</div>}
@@ -396,7 +490,7 @@ export function ProjectDetail() {
                   個別単価 {yen(project.customRate)}／人日 <Badge tone="amber">仮設定</Badge>
                 </>
               ) : (
-                '各協力業者の基本単価を適用'
+                '各協力業者の契約書単価を適用'
               )}
             </InfoRow>
             <InfoRow label="特記事項">{project.notes && <span className="pre">{project.notes}</span>}</InfoRow>
@@ -413,7 +507,19 @@ export function ProjectDetail() {
               )}
             </InfoRow>
             <InfoRow label="登録日時">{fmtFull(project.createdAt)}</InfoRow>
-            <InfoRow label="募集開始日時">{project.recruitStartedAt && fmtFull(project.recruitStartedAt)}</InfoRow>
+            {(project.recruitStartedAt || !project.directRequestedAt) && (
+              <InfoRow label="募集開始日時">{project.recruitStartedAt && fmtFull(project.recruitStartedAt)}</InfoRow>
+            )}
+            {!!project.reRecruitCount && project.reRecruitedAt && (
+              <InfoRow label="再募集">
+                {project.reRecruitCount}回（最終 {fmtFull(project.reRecruitedAt)}）
+              </InfoRow>
+            )}
+            {project.directRequestedAt && (
+              <InfoRow label="直接依頼済み登録日時">
+                {fmtFull(project.directRequestedAt)} <Badge tone="blue">直接依頼済み</Badge>
+              </InfoRow>
+            )}
           </dl>
         </div>
       )}
@@ -423,9 +529,14 @@ export function ProjectDetail() {
           {project.notifiedPartnerIds.length === 0 ? (
             <EmptyState icon="📣" title="まだ通知していません">
               {project.status === '下書き' && (
-                <button className="btn btn-primary" onClick={() => setRecruitOpen(true)}>
-                  通知対象を確認して募集開始
-                </button>
+                <div className="btn-row">
+                  <button className="btn btn-outline" onClick={() => setDirectOpen(true)}>
+                    直接依頼済みの業者を登録
+                  </button>
+                  <button className="btn btn-primary" onClick={() => setRecruitOpen(true)}>
+                    通知対象を確認して募集開始
+                  </button>
+                </div>
               )}
             </EmptyState>
           ) : (
@@ -437,6 +548,7 @@ export function ProjectDetail() {
                     <th>条件一致（参考）</th>
                     <th className="num">距離（直線・参考）</th>
                     <th>回答状況</th>
+                    {project.recruitTargetIds && <th>今回の再募集</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -461,6 +573,9 @@ export function ProjectDetail() {
                             <DistanceLabel m={m} />
                           </td>
                           <td>{a ? <AppStatusBadge status={a.status} /> : <AppStatusBadge status="未回答" />}</td>
+                          {project.recruitTargetIds && (
+                            <td>{project.recruitTargetIds.includes(p.id) ? <Badge tone="navy">通知先・応募可</Badge> : <span className="muted small">対象外</span>}</td>
+                          )}
                         </tr>
                       );
                     })}
@@ -492,24 +607,36 @@ export function ProjectDetail() {
 
       {/* ===== ダイアログ ===== */}
       {recruitOpen && <RecruitDialog project={project} open onClose={() => setRecruitOpen(false)} />}
+      {directOpen && <DirectRequestDialog project={project} open onClose={() => setDirectOpen(false)} />}
+      {reRecruitOpen && (
+        <RecruitDialog
+          project={project}
+          open
+          reRecruit
+          onClose={() => {
+            setReRecruitOpen(false);
+            setSelected([]);
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={confirm === 'close'}
-        title="応募の締め切り"
-        confirmLabel="締め切る"
+        title="応募の締め切りと選定の開始"
+        confirmLabel="締め切って選定を開始"
         onCancel={() => setConfirm(null)}
         onConfirm={() => {
           actions.closeRecruit(project.id);
           setConfirm(null);
         }}
       >
-        応募の受付を締め切ります。締め切り後は協力業者からの応募ができなくなります。
+        応募の受付を締め切り、ステータスを「選定中」にします。締め切り後は協力業者からの応募ができなくなります。
         <br />
-        現在の応募：<strong>{active.length}社</strong>
+        現在の応募：<strong>{pending.length}社</strong>
       </ConfirmDialog>
 
       <ConfirmDialog open={confirm === 'startSelect'} title="選定の開始" confirmLabel="選定を開始する" onCancel={() => setConfirm(null)} onConfirm={() => statusAction('選定中')}>
-        ステータスを「選定中」にし、応募者{active.length}社の中から決定する業者を選びます。
+        ステータスを「選定中」にし、応募者{pending.length}社の中から決定する業者を選びます。
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -529,24 +656,25 @@ export function ProjectDetail() {
           <div>
             <h4 className="text-success">決定（{selected.length}社）</h4>
             <ul>
-              {active
+              {pending
                 .filter((x) => selected.includes(x.partner.id))
                 .map((x) => (
                   <li key={x.a.id}>
                     {x.partner.companyName}（{x.a.availableCount}名）
                   </li>
                 ))}
+              {selected.length === 0 && <li className="muted">なし</li>}
             </ul>
           </div>
           <div>
-            <h4 className="muted">見送り（{active.length - selected.length}社）</h4>
+            <h4 className="muted">見送り（{pending.filter((x) => !selected.includes(x.partner.id)).length}社）</h4>
             <ul>
-              {active
+              {pending
                 .filter((x) => !selected.includes(x.partner.id))
                 .map((x) => (
                   <li key={x.a.id}>{x.partner.companyName}</li>
                 ))}
-              {active.length === selected.length && <li className="muted">なし</li>}
+              {pending.every((x) => selected.includes(x.partner.id)) && <li className="muted">なし</li>}
             </ul>
           </div>
         </div>
@@ -581,6 +709,20 @@ export function ProjectDetail() {
       <ConfirmDialog open={confirm === 'complete'} title="案件の完了" confirmLabel="完了にする" onCancel={() => setConfirm(null)} onConfirm={() => statusAction('完了')}>
         案件ステータスを「完了」に変更します。
       </ConfirmDialog>
+      <ConfirmDialog
+        open={confirm === 'revert'}
+        title="ステータスを戻す"
+        confirmLabel={project.status === '施工中' ? '手配完了に戻す' : '施工中に戻す'}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => {
+          actions.revertStatus(project.id);
+          setConfirm(null);
+        }}
+      >
+        案件ステータスを「{project.status === '施工中' ? '手配完了' : '施工中'}」に戻します。
+        <br />
+        戻したあとは、この案件の自動のステータス更新を止めます（日時を見直したら「自動更新を再開する」で再開できます）。
+      </ConfirmDialog>
       <ConfirmDialog open={confirm === 'cancel'} title="案件の中止" tone="danger" confirmLabel="中止する" onCancel={() => setConfirm(null)} onConfirm={() => statusAction('中止')}>
         この案件を中止します。協力業者の画面でも「中止」と表示されます。この操作は取り消せません。
       </ConfirmDialog>
@@ -594,7 +736,7 @@ function RateCell({ rate }: { rate: ReturnType<typeof applicantRate> }) {
   return (
     <span className="rate">
       <strong>{yen(rate.amount)}</strong>
-      <span className={`rate-src ${rate.source}`}>{rate.source === 'custom' ? '個別単価' : '基本単価'}</span>
+      <span className={`rate-src ${rate.source}`}>{rate.source === 'custom' ? '個別単価' : '契約書単価'}</span>
     </span>
   );
 }

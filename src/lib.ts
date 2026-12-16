@@ -1,5 +1,5 @@
 import { CATEGORY_WORK_TYPES } from './data/master';
-import { NATIONWIDE, RASTAQ_OFFICE, REGIONS, lookupDemoCoord, type LatLng } from './data/geo';
+import { NATIONWIDE, REGIONS, fmtOfficeAddress, lookupDemoCoord, officeOf, type LatLng } from './data/geo';
 import type { Application, AppState, Partner, PartnerViewStatus, Project } from './types';
 
 // ===== 日付 =====
@@ -34,6 +34,34 @@ export const toLocalInput = (iso: string) => {
 };
 export const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : '');
 
+/** 年月日だけの値（YYYY-MM-DD）。<input type="date"> の値をそのまま保存する */
+const YMD = /^(\d{4})-(\d{2})-(\d{2})$/;
+export const isYmd = (v: string | null | undefined): v is string => {
+  const m = v ? YMD.exec(v) : null;
+  if (!m) return false;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]);
+};
+/**
+ * 支払期日の自動計算（月末締め・翌月末払い）。
+ * 締めの基準日は検査の完了期日、未入力なら作業終了日。基準日の翌月の末日を返す。基準日が無ければ空文字
+ */
+export const autoPaymentDue = (p: Pick<Project, 'endAt' | 'inspectionDueDate'>) => {
+  const basis = isYmd(p.inspectionDueDate) ? p.inspectionDueDate : toLocalInput(p.endAt).slice(0, 10);
+  if (!isYmd(basis)) return '';
+  const [y, m] = basis.split('-').map(Number);
+  const last = new Date(y, m + 1, 0); // m は1始まりなので、月インデックス m+1 の0日目＝翌月の末日
+  return `${last.getFullYear()}-${pad(last.getMonth() + 1)}-${pad(last.getDate())}`;
+};
+/** 支払期日（未保存の案件は自動計算の値） */
+export const paymentDueOf = (p: Pick<Project, 'endAt' | 'inspectionDueDate' | 'paymentDueDate'>) => p.paymentDueDate || autoPaymentDue(p);
+
+/** 年月日の表示（例：2026/12/20(日)）。日付として解釈できない値は「日付不正」 */
+export const fmtYmd = (v: string) => {
+  if (!isYmd(v)) return '日付不正';
+  const [y, m, d] = v.split('-').map(Number);
+  return `${y}/${pad(m)}/${pad(d)}(${WD[new Date(y, m - 1, d).getDay()]})`;
+};
 export const timeOf = (iso: string | null | undefined) => {
   const t = iso ? new Date(iso).getTime() : NaN;
   return Number.isNaN(t) ? null : t; // 未設定・不正な日時は判定しない
@@ -104,11 +132,13 @@ export const NEAR_KM = 10;
 
 export const fmtDistance = (d: number | null) => (d === null ? '距離不明' : `${d.toFixed(1)}km`);
 
-/** 距離計算の終点：現場直行なら作業場所、オフィス集合なら RASTAQ 東京オフィス */
-export const distanceTarget = (project: Pick<Project, 'meetingMethod' | 'address'>) =>
-  project.meetingMethod === 'RASTAQ 東京オフィスに集合'
-    ? { kind: 'office' as const, label: RASTAQ_OFFICE.name, address: `〒${RASTAQ_OFFICE.zip} ${RASTAQ_OFFICE.address}`, point: RASTAQ_OFFICE.point }
+/** 距離計算の終点：現場直行なら作業場所、オフィス集合なら集合先のオフィス（座標未登録なら距離不明） */
+export const distanceTarget = (project: Pick<Project, 'meetingMethod' | 'address'>) => {
+  const office = officeOf(project.meetingMethod);
+  return office
+    ? { kind: 'office' as const, label: office.name, address: fmtOfficeAddress(office), point: office.point }
     : { kind: 'site' as const, label: '作業場所', address: project.address, point: lookupDemoCoord(project.address) };
+};
 
 // ===== マッチング =====
 export interface MatchResult {
@@ -172,8 +202,19 @@ export const partnerViewStatus = (project: Project, app: Application | undefined
     if (project.status === '完了') return '完了';
     return '決定';
   }
+  if (isReInvited(project, app)) return '未回答';
   return app.status;
 };
+
+/**
+ * 前回「見送り」「辞退」だった業者が、再募集の通知先に選ばれ、まだ今回の回答をしていない状態か。
+ * この業者には、案件を新しく届いた案件（未回答・新着）として見せる。
+ */
+export const isReInvited = (project: Project, app: Application) =>
+  (app.status === '見送り' || app.status === '辞退') &&
+  !!project.reRecruitedAt &&
+  !!project.recruitTargetIds?.includes(app.partnerId) &&
+  app.appliedAt < project.reRecruitedAt;
 
 export const findApp = (state: AppState, projectId: string, partnerId: string) =>
   state.applications.find((a) => a.projectId === projectId && a.partnerId === partnerId);
@@ -216,10 +257,11 @@ export const isDeadlineOverdue = (project: Project, now = Date.now()) => {
 /**
  * 案件のアラート（緊急度の高い順）。下書き・完了・中止は対象外。
  * 1. 締め切り超過：募集中のまま回答締め切りを過ぎている
- * 2. 要選定：締め切り後（応募締め切り・選定中）で、辞退以外の応募者がいるが選定結果が未確定
+ * 2. 要選定：締め切り後（応募締め切り・選定中）で、選定結果が未確定の応募者（応募済み）がいる
  * 3. 作業日接近・未手配：手配完了前のまま、作業開始まで START_SOON_DAYS 日以内
  * 4. 作業日超過・未手配：手配完了前のまま、作業開始日時を過ぎている
- *    ステータス未更新：手配完了のまま作業開始日時を過ぎた／施工中のまま作業終了日時を過ぎた
+ *    人数不足のまま作業開始：決定人数が足りない手配完了のまま作業開始日時を過ぎた（自動では施工中にしない）
+ *    ステータス未更新：自動更新を止めた案件で、手配完了のまま作業開始日時／施工中のまま作業終了日時を過ぎた
  */
 export const projectAlerts = (state: AppState, project: Project, now = Date.now()): ProjectAlert[] => {
   if (['下書き', '完了', '中止'].includes(project.status)) return [];
@@ -234,11 +276,60 @@ export const projectAlerts = (state: AppState, project: Project, now = Date.now(
     out.push({ level: 'danger', label: '締め切り超過', detail: '回答締め切りを過ぎていますが、募集中のままです' });
   if (unarranged && start !== null && start > now && start - now <= START_SOON_DAYS * 86400000)
     out.push({ level: 'warn', label: '作業日接近・未手配', detail: `作業開始まで${START_SOON_DAYS}日以内ですが、手配が完了していません` });
-  if ((project.status === '応募締め切り' || project.status === '選定中') && appliedCount(state, project.id) > 0)
+  if ((project.status === '応募締め切り' || project.status === '選定中') && appsOf(state, project.id).some((a) => a.status === '応募済み'))
     out.push({ level: 'warn', label: '要選定', detail: '応募者がいますが、選定結果が確定していません' });
-  if (project.status === '手配完了' && start !== null && start <= now)
-    out.push({ level: 'warn', label: 'ステータス未更新', detail: '作業開始日時を過ぎていますが、手配完了のままです' });
+  // 人数が足りている手配完了は自動で施工中になる。残るのは人数不足か、自動更新を止めた案件
+  if (project.status === '手配完了' && start !== null && start <= now) {
+    if (decidedHeadcountOf(state, project.id) < project.requiredCount)
+      out.push({ level: 'danger', label: '人数不足のまま作業開始', detail: '決定人数が必要人数に足りないまま作業開始日時を過ぎています。自動では施工中にしません' });
+    else out.push({ level: 'warn', label: 'ステータス未更新', detail: '作業開始日時を過ぎていますが、手配完了のままです（自動更新を停止中）' });
+  }
   if (project.status === '施工中' && end !== null && end <= now)
-    out.push({ level: 'warn', label: 'ステータス未更新', detail: '作業終了日時を過ぎていますが、施工中のままです' });
+    out.push({ level: 'warn', label: 'ステータス未更新', detail: '作業終了日時を過ぎていますが、施工中のままです（自動更新を停止中）' });
   return out;
+};
+
+/** 今回の募集で応募・辞退できる業者か（再募集中は再募集ダイアログで選ばれた業者だけ） */
+export const inRecruitRound = (project: Project, partnerId: string) =>
+  !project.recruitTargetIds || project.recruitTargetIds.includes(partnerId);
+
+/** 決定済みの人数（決定した業者の派遣可能人数の合計） */
+export const decidedHeadcountOf = (state: AppState, projectId: string) =>
+  appsOf(state, projectId)
+    .filter((a) => a.status === '決定')
+    .reduce((s, a) => s + a.availableCount, 0);
+
+/** 自動のステータス更新で記録する操作者名 */
+export const AUTO_ACTOR = 'システム（自動）';
+
+/**
+ * 作業日時による自動のステータス更新。
+ * - 手配完了：作業開始日時を過ぎたら「施工中」（決定人数が必要人数に足りない案件は進めず、アラートで知らせる）
+ * - 施工中：作業終了日時を過ぎたら「完了」
+ * 手動でステータスを戻した案件（autoStatusPaused）は対象外。変更がなければ同じ state を返す。
+ * TODO(本番): サーバー側の定期処理（スケジューラ）で行う。デモでは画面を開いている間だけ動く
+ */
+export const autoAdvanceStatuses = (state: AppState, now = Date.now()): AppState => {
+  const at = new Date(now).toISOString();
+  const logs: AppState['history'] = [];
+  let changed = false;
+  const projects = state.projects.map((p) => {
+    if (p.autoStatusPaused) return p;
+    const start = timeOf(p.startAt);
+    const end = timeOf(p.endAt);
+    let status = p.status;
+    if (status === '手配完了' && start !== null && start <= now && decidedHeadcountOf(state, p.id) >= p.requiredCount) {
+      status = '施工中';
+      logs.push({ id: uid('h'), at, type: 'ステータス変更', actor: AUTO_ACTOR, message: `作業開始日時になったため「${p.title}」を「施工中」にしました`, projectId: p.id });
+    }
+    if (status === '施工中' && end !== null && end <= now) {
+      status = '完了';
+      logs.push({ id: uid('h'), at, type: 'ステータス変更', actor: AUTO_ACTOR, message: `作業終了日時になったため「${p.title}」を「完了」にしました`, projectId: p.id });
+    }
+    if (status === p.status) return p;
+    changed = true;
+    return { ...p, status, updatedAt: at };
+  });
+  if (!changed) return state;
+  return { ...state, projects, history: [...logs.reverse(), ...state.history] };
 };

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createSeed } from '../data/seed';
-import { uid } from '../lib';
+import { autoAdvanceStatuses, inRecruitRound, uid } from '../lib';
 import { migrateState } from './migrate';
 import type {
   Application,
@@ -39,7 +39,10 @@ export interface Toast {
   tone: 'success' | 'info' | 'warning';
 }
 
-export type ProjectInput = Omit<Project, 'id' | 'status' | 'notifiedPartnerIds' | 'createdAt' | 'recruitStartedAt' | 'updatedAt'>;
+export type ProjectInput = Omit<
+  Project,
+  'id' | 'status' | 'notifiedPartnerIds' | 'createdAt' | 'recruitStartedAt' | 'directRequestedAt' | 'reRecruitCount' | 'reRecruitedAt' | 'recruitTargetIds' | 'autoStatusPaused' | 'updatedAt'
+>;
 export type RegistrationInput = Omit<
   Partner,
   'id' | 'contractStatus' | 'registrationStatus' | 'baseRate' | 'reviewNote' | 'registeredAt' | 'workerCount' | 'legacyAreas'
@@ -52,8 +55,12 @@ interface Actions {
   // 案件
   saveProject: (input: ProjectInput, id?: string) => string;
   startRecruit: (projectId: string, partnerIds: string[]) => void;
+  directRequest: (projectId: string, requests: { partnerId: string; count: number }[]) => void;
+  reRecruit: (projectId: string, deadline: string, partnerIds: string[]) => void;
   closeRecruit: (projectId: string) => void;
   setProjectStatus: (projectId: string, status: ProjectStatus) => void;
+  revertStatus: (projectId: string) => void;
+  resumeAutoStatus: (projectId: string) => void;
   // 応募・選定
   apply: (projectId: string, partnerId: string, comment: string, availableCount: number) => void;
   decline: (projectId: string, partnerId: string, comment: string) => void;
@@ -78,10 +85,17 @@ interface Store {
 const Ctx = createContext<Store | null>(null);
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<AppState>(load);
+  // 開いた時点で、作業日時を過ぎた案件のステータスを自動で進める
+  const [state, setState] = useState<AppState>(() => autoAdvanceStatuses(load()));
   const [toasts, setToasts] = useState<Toast[]>([]);
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // 画面を開いている間は1分ごとに確認し、作業日時を過ぎた案件のステータスを自動で進める
+  useEffect(() => {
+    const timer = setInterval(() => setState((s) => autoAdvanceStatuses(s)), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     try {
@@ -115,7 +129,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     return {
       toast,
       resetDemo: () => {
-        setState(structuredClone(createSeed()));
+        setState(autoAdvanceStatuses(structuredClone(createSeed())));
         toast('デモデータを初期状態に戻しました', 'info');
       },
       setCurrentPartner: (id) => setState((s) => ({ ...s, currentPartnerId: id })),
@@ -154,7 +168,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           ...s,
           projects: s.projects.map((p) =>
             p.id === projectId
-              ? { ...p, status: '募集中', notifiedPartnerIds: partnerIds, recruitStartedAt: now(), updatedAt: now() }
+              ? { ...p, status: '募集中', notifiedPartnerIds: partnerIds, recruitTargetIds: null, recruitStartedAt: now(), updatedAt: now() }
               : p,
           ),
           history: [
@@ -165,16 +179,94 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         toast(`募集を開始し、${partnerIds.length}社に案件を通知しました（デモ）`);
       },
 
+      directRequest: (projectId, requests) => {
+        // TODO(本番): 依頼先の業者へメール/プッシュ等で実際に連絡する
+        setState((s) => {
+          const t = now();
+          const title = projectTitle(s, projectId);
+          const ids = requests.map((r) => r.partnerId);
+          const apps: Application[] = requests.map((r) => ({
+            id: uid('a'),
+            projectId,
+            partnerId: r.partnerId,
+            status: '決定',
+            appliedAt: t,
+            comment: '',
+            availableCount: r.count,
+            resultNotifiedAt: t,
+            partnerSeenResult: false,
+            direct: true,
+          }));
+          const logs = requests.map((r) =>
+            entry('直接依頼済み登録', admin(), `「${title}」に${partnerName(s, r.partnerId)}を直接依頼済みとして登録しました（${r.count}名）`, projectId, r.partnerId),
+          );
+          return {
+            ...s,
+            // 下書き・手配完了のどちらから登録しても「手配完了」。これまでの通知先は残し、登録した業者を加える
+            projects: s.projects.map((p) =>
+              p.id === projectId
+                ? { ...p, status: '手配完了', notifiedPartnerIds: [...new Set([...p.notifiedPartnerIds, ...ids])], directRequestedAt: t, updatedAt: t }
+                : p,
+            ),
+            // 登録した業者に既存の応募データ（見送り・辞退など）があれば「決定」に置き換える。ほかの業者の応募データはそのまま
+            applications: [...s.applications.filter((a) => !(a.projectId === projectId && ids.includes(a.partnerId))), ...apps],
+            history: [...logs.reverse(), ...s.history],
+          };
+        });
+        toast(`${requests.length}社を直接依頼済みとして登録し、手配完了にしました`);
+      },
+
+      reRecruit: (projectId, deadline, partnerIds) => {
+        // TODO(本番): 通知先の業者へメール/プッシュ等で実際に通知する
+        setState((s) => {
+          const t = now();
+          const project = s.projects.find((p) => p.id === projectId);
+          if (!project) return s;
+          // 前回の募集の選定が済んでいない（選定待ちの応募者がいる）ときは再募集できない
+          if (s.applications.some((a) => a.projectId === projectId && a.status === '応募済み')) return s;
+          const count = (project.reRecruitCount ?? 0) + 1;
+          return {
+            ...s,
+            // 「募集中」に戻す。決定・見送りなど前回の結果はそのまま残る（次の選定では今回応募した業者だけを決定・見送りにする）
+            projects: s.projects.map((p) =>
+              p.id === projectId
+                ? {
+                    ...p,
+                    status: '募集中',
+                    deadline,
+                    notifiedPartnerIds: [...new Set([...p.notifiedPartnerIds, ...partnerIds])],
+                    reRecruitCount: count,
+                    reRecruitedAt: t,
+                    // 再募集で応募できるのは今回選んだ業者だけ（前回の見送り・辞退・未回答の業者も、選ばれなければ応募不可）
+                    recruitTargetIds: partnerIds,
+                    updatedAt: t,
+                  }
+                : p,
+            ),
+            // 通知先に選んだ業者は新着（未回答）として案件を見せるため、前回の結果の「結果あり」表示を消す
+            applications: s.applications.map((a) =>
+              a.projectId === projectId && partnerIds.includes(a.partnerId) && !a.partnerSeenResult ? { ...a, partnerSeenResult: true } : a,
+            ),
+            history: [
+              entry('再募集', admin(), `「${project.title}」を再募集し（${count}回目）、${partnerIds.length}社に通知しました`, projectId),
+              ...s.history,
+            ],
+          };
+        });
+        toast(`再募集を開始し、${partnerIds.length}社に案件を通知しました（デモ）`);
+      },
+
       closeRecruit: (projectId) => {
         setState((s) => {
           const n = s.applications.filter((a) => a.projectId === projectId && a.status === '応募済み').length;
           return {
             ...s,
-            projects: s.projects.map((p) => (p.id === projectId ? { ...p, status: '応募締め切り', updatedAt: now() } : p)),
-            history: [entry('応募締め切り', admin(), `「${projectTitle(s, projectId)}」の応募を締め切りました（応募${n}社）`, projectId), ...s.history],
+            // 締め切りと同時に選定を開始する（「応募締め切り」は以前のデータ用に残している状態で、新しくは使わない）
+            projects: s.projects.map((p) => (p.id === projectId ? { ...p, status: '選定中', updatedAt: now() } : p)),
+            history: [entry('応募締め切り', admin(), `「${projectTitle(s, projectId)}」の応募を締め切り、選定を開始しました（応募${n}社）`, projectId), ...s.history],
           };
         });
-        toast('応募を締め切りました。応募者の中から選定してください', 'info');
+        toast('応募を締め切り、選定を開始しました', 'info');
       },
 
       setProjectStatus: (projectId, status) => {
@@ -186,8 +278,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         toast(`ステータスを「${status}」に変更しました`);
       },
 
+      revertStatus: (projectId) => {
+        // 自動（または誤操作）で進んだステータスを1つ戻す。戻した案件は自動更新を止める
+        const BACK: Partial<Record<ProjectStatus, ProjectStatus>> = { 施工中: '手配完了', 完了: '施工中' };
+        const project = stateRef.current.projects.find((p) => p.id === projectId);
+        const to = project && BACK[project.status];
+        if (!project || !to) return;
+        setState((s) => ({
+          ...s,
+          projects: s.projects.map((p) => (p.id === projectId ? { ...p, status: to, autoStatusPaused: true, updatedAt: now() } : p)),
+          history: [
+            entry('ステータス変更', admin(), `「${project.title}」のステータスを「${to}」に戻しました（自動更新を停止）`, projectId),
+            ...s.history,
+          ],
+        }));
+        toast(`ステータスを「${to}」に戻しました。この案件の自動更新は止めています`, 'info');
+      },
+
+      resumeAutoStatus: (projectId) => {
+        setState((s) =>
+          autoAdvanceStatuses({
+            ...s,
+            projects: s.projects.map((p) => (p.id === projectId ? { ...p, autoStatusPaused: false, updatedAt: now() } : p)),
+            history: [entry('ステータス変更', admin(), `「${projectTitle(s, projectId)}」の自動のステータス更新を再開しました`, projectId), ...s.history],
+          }),
+        );
+        toast('自動のステータス更新を再開しました');
+      },
+
       apply: (projectId, partnerId, comment, availableCount) => {
         setState((s) => {
+          // 再募集中は、再募集の対象に選ばれた業者だけが応募できる
+          const target = s.projects.find((p) => p.id === projectId);
+          if (target && !inRecruitRound(target, partnerId)) return s;
           const existing = s.applications.find((a) => a.projectId === projectId && a.partnerId === partnerId);
           const base: Application = existing ?? {
             id: uid('a'),
@@ -200,7 +323,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             resultNotifiedAt: null,
             partnerSeenResult: true,
           };
-          const next: Application = { ...base, status: '応募済み', appliedAt: now(), comment, availableCount };
+          // 再募集で応募し直した場合は、前回の結果通知を消して選定待ちに戻す
+          const next: Application = { ...base, status: '応募済み', appliedAt: now(), comment, availableCount, resultNotifiedAt: null, partnerSeenResult: true };
           return {
             ...s,
             applications: existing ? s.applications.map((a) => (a.id === existing.id ? next : a)) : [...s.applications, next],
@@ -212,6 +336,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
       decline: (projectId, partnerId, comment) => {
         setState((s) => {
+          // 再募集中は、再募集の対象に選ばれた業者だけが辞退・取り下げできる
+          const target = s.projects.find((p) => p.id === projectId);
+          if (target && !inRecruitRound(target, partnerId)) return s;
           const existing = s.applications.find((a) => a.projectId === projectId && a.partnerId === partnerId);
           const next: Application = {
             ...(existing ?? {
@@ -224,6 +351,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
               partnerSeenResult: true,
             }),
             status: '辞退',
+            appliedAt: now(), // 回答日時（再募集で改めて辞退した場合も更新する）
             comment,
           };
           return {
@@ -244,7 +372,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           let rejected = 0;
           const logs: HistoryEntry[] = [];
           const applications = s.applications.map((a) => {
-            if (a.projectId !== projectId || a.status === '辞退') return a;
+            // 選定の対象は「応募済み」だけ。再募集前に決定・見送りになった業者の結果は変えない
+            if (a.projectId !== projectId || a.status !== '応募済み') return a;
             const status = selectedPartnerIds.includes(a.partnerId) ? '決定' : '見送り';
             if (status === '決定') decided++;
             else rejected++;

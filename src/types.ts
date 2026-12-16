@@ -13,7 +13,8 @@ export type ProjectStatus =
 
 export type WorkCategory = 'シート貼り' | '安全点検' | '外壁補修' | '看板撤去' | '看板の清掃' | 'その他';
 
-export type MeetingMethod = '現場直行' | 'RASTAQ 東京オフィスに集合';
+export type OfficeMeetingMethod = 'RASTAQ 東京オフィスに集合' | 'RASTAQ 福岡本社に集合';
+export type MeetingMethod = '現場直行' | OfficeMeetingMethod;
 
 export type Level = 1 | 2 | 3 | 4 | 5;
 
@@ -28,16 +29,30 @@ export interface Project {
   requiredCount: number;
   startAt: string; // ISO
   endAt: string;
+  // 検査の完了期日（YYYY-MM-DD）。作業の出来を確認・検査する案件だけ入力する任意項目。
+  // 未入力は空文字。この項目の追加前に保存したデータには無い（未定義）
+  inspectionDueDate?: string;
+  // 支払期日（YYYY-MM-DD）。月末締め・翌月末払いで自動入力し、手で変更もできる。
+  // この項目の追加前に保存したデータには無い（未定義）。その場合は自動計算の値を表示する（lib.ts の paymentDueOf）
+  paymentDueDate?: string;
   meetingMethod: MeetingMethod;
   meetingPlace: string;
   deadline: string;
   notes: string;
   attachments: string[]; // デモではファイル名のみ
-  customRate: number | null; // 個別単価（円/人日）。null の場合は基本単価
+  customRate: number | null; // 個別単価（円/人日）。null の場合は契約書単価
   status: ProjectStatus;
+  // これまでに通知・登録した業者すべて（募集・再募集の通知先、直接依頼済み登録の業者）。案件を閲覧できる業者
   notifiedPartnerIds: string[];
   createdAt: string;
   recruitStartedAt: string | null;
+  directRequestedAt?: string | null; // 直接依頼済み登録を最後にした日時。無ければ未登録
+  reRecruitCount?: number; // 再募集した回数。無ければ0
+  reRecruitedAt?: string | null; // 最後に再募集した日時
+  // 再募集中に応募できる業者（再募集ダイアログで選んだ業者）。null・未設定なら通知済みの全業者が応募できる
+  recruitTargetIds?: string[] | null;
+  // 手動でステータスを戻したときに true。作業日時による自動のステータス更新（施工中・完了）を止める
+  autoStatusPaused?: boolean;
   updatedAt: string;
 }
 
@@ -85,6 +100,7 @@ export interface Application {
   availableCount: number; // 派遣可能人数
   resultNotifiedAt: string | null; // 決定/見送り通知の送信日時（デモ）
   partnerSeenResult: boolean;
+  direct?: boolean; // 直接依頼済み登録による決定（応募を経ていない）
 }
 
 /** 協力業者側から見た案件ステータス */
@@ -116,6 +132,8 @@ export type HistoryType =
   | '案件登録'
   | '案件編集'
   | '募集開始'
+  | '直接依頼済み登録'
+  | '再募集'
   | '応募締め切り'
   | '応募'
   | '辞退'

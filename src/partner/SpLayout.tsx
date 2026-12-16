@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { unreadForPartner } from '../lib';
+import { findApp, inRecruitRound, partnerViewStatus, unreadForPartner } from '../lib';
 import { useCurrentPartner, useStore } from '../store/AppStore';
 
 /** 協力業者が閲覧できる案件（通知済み・下書き以外） */
@@ -16,7 +16,7 @@ export function SpLayout() {
   const unread = unreadForPartner(state, partner.id).length;
   const visible = useVisibleProjects();
   const newCount = visible.filter(
-    (p) => p.status === '募集中' && !state.applications.some((a) => a.projectId === p.id && a.partnerId === partner.id),
+    (p) => p.status === '募集中' && inRecruitRound(p, partner.id) && partnerViewStatus(p, findApp(state, p.id, partner.id)) === '未回答',
   ).length;
   const resultCount = state.applications.filter((a) => a.partnerId === partner.id && !a.partnerSeenResult).length;
   const { pathname } = useLocation();

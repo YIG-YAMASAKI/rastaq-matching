@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION } from '../store/migrate';
+import { sampleProjects } from './samples';
 import type { Application, AppState, ChatMessage, HistoryEntry, Partner, Project } from '../types';
 
 /** 現在日時からの相対日時（ISO） */
@@ -480,7 +481,7 @@ const history: HistoryEntry[] = [
 ];
 
 export const createSeed = (): AppState => ({
-  projects,
+  projects: [...sampleProjects(), ...projects],
   partners,
   applications,
   messages,

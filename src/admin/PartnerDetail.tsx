@@ -180,7 +180,7 @@ export function PartnerDetail({ review }: { review?: boolean }) {
               <InfoRow label="契約状況">
                 <Badge tone={partner.contractStatus === '契約済み' ? 'navy' : 'gray'}>{partner.contractStatus}</Badge>
               </InfoRow>
-              <InfoRow label="基本単価（仮）">
+              <InfoRow label="契約書単価（仮）">
                 {rate === null ? (
                   <>
                     {partner.baseRate ? `${yen(partner.baseRate)}／人日` : '未設定'}{' '}

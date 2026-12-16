@@ -3,6 +3,8 @@
  * 外部の地図API・ジオコーディングAPIは使わず、デモ用に用意した「住所 → 座標」の対応表だけで判定する。
  */
 
+import type { MeetingMethod, OfficeMeetingMethod } from '../types';
+
 export interface LatLng {
   lat: number;
   lng: number;
@@ -41,14 +43,41 @@ export const LEGACY_AREA_MAP: Record<string, string[]> = {
   沖縄: ['沖縄県'],
 };
 
+export interface Office {
+  name: string;
+  zip: string | null; // 未登録は null
+  address: string | null; // 未登録は null
+  point: LatLng | null; // デモ用の代表座標（測量値ではない）。未登録は null（距離不明）
+}
+
 /** RASTAQ 東京オフィス（「RASTAQ 東京オフィスに集合」の案件で距離の終点にする） */
 export const RASTAQ_OFFICE = {
   name: 'RASTAQ 東京オフィス',
   zip: '144-0055',
   address: '東京都大田区仲六郷1-20-6',
-  // デモ用の代表座標（測量値ではない）
   point: { lat: 35.547, lng: 139.712 } as LatLng,
+} satisfies Office;
+
+/** RASTAQ 福岡本社（「RASTAQ 福岡本社に集合」の案件で距離の終点にする）。座標はRASTAQ様から提供された値 */
+export const RASTAQ_FUKUOKA_HQ = {
+  name: 'RASTAQ 福岡本社',
+  zip: '816-0924',
+  address: '福岡県大野城市栄町2-3-10',
+  point: { lat: 33.539131, lng: 130.470745 } as LatLng,
+} satisfies Office;
+
+/** 集合方法 → 集合先のオフィス */
+export const OFFICE_BY_METHOD: Record<OfficeMeetingMethod, Office> = {
+  'RASTAQ 東京オフィスに集合': RASTAQ_OFFICE,
+  'RASTAQ 福岡本社に集合': RASTAQ_FUKUOKA_HQ,
 };
+
+/** 集合方法がオフィス集合ならそのオフィス、現場直行（または未知の値）なら null */
+export const officeOf = (method: MeetingMethod): Office | null =>
+  Object.prototype.hasOwnProperty.call(OFFICE_BY_METHOD, method) ? OFFICE_BY_METHOD[method as OfficeMeetingMethod] : null;
+
+/** オフィスの住所表示（〒・住所。未登録は「住所未登録」） */
+export const fmtOfficeAddress = (o: Office) => (o.address ? `${o.zip ? `〒${o.zip} ` : ''}${o.address}` : '住所未登録');
 
 /**
  * デモ用の「住所 → 座標」対応表。
@@ -83,6 +112,7 @@ export const DEMO_COORDS: { address: string; point: LatLng; note: string }[] = [
   { address: '埼玉県川口市栄町3-5-1', point: { lat: 35.808, lng: 139.724 }, note: 'デモ入力用' },
   { address: '大阪府大阪市北区梅田3-1-1', point: { lat: 34.703, lng: 135.496 }, note: 'デモ入力用' },
   { address: RASTAQ_OFFICE.address, point: RASTAQ_OFFICE.point, note: 'RASTAQ 東京オフィス' },
+  { address: RASTAQ_FUKUOKA_HQ.address, point: RASTAQ_FUKUOKA_HQ.point, note: 'RASTAQ 福岡本社' },
 ];
 
 /** 住所の表記ゆれ（全角・空白・丁目番地号・ハイフンの種類・郵便番号）をそろえる */
