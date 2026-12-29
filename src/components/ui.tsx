@@ -58,10 +58,10 @@ export const LevelBadge = ({ level, withName }: { level: number; withName?: bool
   );
 };
 
-/** 熟練度・難易度の5段階メーター */
+/** 熟練度・難易度の3段階メーター */
 export const LevelMeter = ({ level }: { level: number }) => (
   <span className="meter" aria-label={`レベル${level}`}>
-    {[1, 2, 3, 4, 5].map((i) => (
+    {[1, 2, 3].map((i) => (
       <span key={i} className={i <= level ? 'on' : ''} />
     ))}
   </span>

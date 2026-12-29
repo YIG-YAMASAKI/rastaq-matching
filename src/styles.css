@@ -137,8 +137,6 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 .level-1 { background: #eef6ee; color: #2f6b3a; }
 .level-2 { background: #eaf3fb; color: #1f5f99; }
 .level-3 { background: #ecefff; color: #3546b5; }
-.level-4 { background: #fdf0e4; color: #a24a0c; }
-.level-5 { background: #fde9ec; color: #a8213a; }
 .meter { display: inline-flex; gap: 2px; vertical-align: middle; }
 .meter span { width: 10px; height: 6px; border-radius: 2px; background: #dde3ec; }
 .meter span.on { background: var(--navy); }

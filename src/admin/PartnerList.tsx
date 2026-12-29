@@ -67,7 +67,7 @@ export function PartnerList() {
           </select>
           <select value={minLevel} onChange={(e) => setMinLevel(Number(e.target.value))}>
             <option value={0}>熟練度：すべて</option>
-            {[2, 3, 4, 5].map((l) => (
+            {[2, 3].map((l) => (
               <option key={l} value={l}>
                 Lv.{l}以上
               </option>

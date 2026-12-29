@@ -16,7 +16,7 @@ export type WorkCategory = 'シート貼り' | '安全点検' | '外壁補修' |
 export type OfficeMeetingMethod = 'RASTAQ 東京オフィスに集合' | 'RASTAQ 福岡本社に集合';
 export type MeetingMethod = '現場直行' | OfficeMeetingMethod;
 
-export type Level = 1 | 2 | 3 | 4 | 5;
+export type Level = 1 | 2 | 3;
 
 export interface Project {
   id: string;

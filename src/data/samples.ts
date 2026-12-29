@@ -58,7 +58,7 @@ export const sampleProjects = (): Project[] => [
     address: '神奈川県横浜市西区みなとみらい2-2-1（サンプルホテル）',
     workCategory: '外壁補修',
     workDetail: '浮きタイルの張替え・エポキシ樹脂注入（西面 8〜14階）',
-    difficulty: 4,
+    difficulty: 3,
     requiredCount: 3,
     startAt: at(24, 8, 0),
     endAt: at(26, 17, 0),
